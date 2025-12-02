@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chat Global (Projeto GitHub)</title>
+    <!-- Carrega Tailwind CSS para estilização rápida e responsiva -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Define a fonte Inter como padrão */
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f9fb; /* Fundo claro */
+        }
+        /* Estilização para o contêiner principal do chat */
+        #chat-container {
+            max-height: 80vh; /* Limita a altura do contêiner */
+            overflow-y: auto; /* Adiciona barra de rolagem vertical */
+            scroll-behavior: smooth;
+        }
+        /* Estilo da mensagem para torná-la mais legível */
+        .message-bubble {
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+            transition: transform 0.1s ease;
+        }
+        /* Classe para o usuário logado para destaque visual */
+        .my-message {
+            background-color: #e0f2fe; /* Azul claro */
+            border-bottom-right-radius: 0 !important;
+        }
+        .other-message {
+            background-color: #ffffff; /* Branco */
+            border-bottom-left-radius: 0 !important;
+        }
+    </style>
+</head>
+<body class="p-4 sm:p-8 flex items-center justify-center min-h-screen">
+
+    <div class="w-full max-w-2xl bg-white rounded-xl shadow-2xl p-6 flex flex-col h-[90vh]">
+        
+        <!-- Cabeçalho -->
+        <header class="pb-4 border-b border-gray-200 mb-4">
+            <h1 class="text-3xl font-extrabold text-gray-800">
+                Chat Global Simples
+            </h1>
+            <p class="text-sm text-gray-500 mt-1">
+                Envie uma mensagem e veja-a em tempo real! Não é necessário login.
+            </p>
+            <!-- ID do Usuário (Obrigatório para Apps Multi-usuário) -->
+            <p id="user-info" class="text-xs mt-2 p-2 bg-gray-100 rounded-lg text-gray-600">
+                Aguardando autenticação...
+            </p>
+        </header>
+
+        <!-- Área de Exibição das Mensagens -->
+        <div id="chat-container" class="flex-grow space-y-4 mb-4 p-2">
+            <!-- As mensagens serão inseridas aqui pelo JavaScript -->
+            <div id="loading-indicator" class="text-center text-gray-500 mt-12">
+                Carregando mensagens...
+            </div>
+        </div>
+
+        <!-- Formulário de Envio de Mensagem -->
+        <form id="message-form" class="flex space-x-3 pt-4 border-t border-gray-200">
+            <input type="text" id="message-input" placeholder="Digite sua mensagem..." 
+                   class="flex-grow p-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition duration-150" 
+                   maxlength="280" required>
+            
+            <button type="submit" id="send-button" disabled
+                    class="bg-blue-600 text-white p-3 rounded-xl font-semibold shadow-md hover:bg-blue-700 transition duration-150 disabled:opacity-50 disabled:cursor-not-allowed">
+                Enviar
+            </button>
+        </form>
+
+    </div>
+
+    <!-- Scripts do Firebase e Lógica do Aplicativo -->
+    <script type="module">
+        // Importa os módulos necessários do Firebase
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, addDoc, onSnapshot, collection, query, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        // Define o nível de log para ajudar na depuração
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        setLogLevel('debug');
+
+
+        // --- Configuração e Inicialização do Firebase (Variáveis Globais do Ambiente Canvas) ---
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let db, auth, userId = null;
+        let isAuthReady = false;
+
+        // Elementos do DOM
+        const chatContainer = document.getElementById('chat-container');
+        const messageForm = document.getElementById('message-form');
+        const messageInput = document.getElementById('message-input');
+        const sendButton = document.getElementById('send-button');
+        const userInfoDisplay = document.getElementById('user-info');
+        const loadingIndicator = document.getElementById('loading-indicator');
+
+        // Função para gerar um nome de usuário aleatório para visitantes
+        function generateRandomName() {
+            const adjectives = ["Alegre", "Rápido", "Gentil", "Ousado", "Calmo", "Focado"];
+            const nouns = ["Gato", "Cão", "Peixe", "Pássaro", "Urso", "Lobo"];
+            const adj = adjectives[Math.floor(Math.random() * adjectives.length)];
+            const noun = nouns[Math.floor(Math.random() * nouns.length)];
+            const number = Math.floor(Math.random() * 999);
+            return `${adj}${noun}${number}`;
+        }
+
+        // Armazenamento local do nome (para persistir a identidade entre reloads)
+        let displayUsername = localStorage.getItem('chatUsername') || generateRandomName();
+        localStorage.setItem('chatUsername', displayUsername);
+
+
+        // --- Função de Inicialização e Autenticação ---
+        async function initializeFirebase() {
+            try {
+                const app = initializeApp(firebaseConfig);
+                auth = getAuth(app);
+                db = getFirestore(app);
+
+                // 1. Tenta fazer login com o token customizado ou anonimamente
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                // 2. Define o listener de estado de autenticação
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        isAuthReady = true;
+                        sendButton.disabled = false;
+                        messageInput.disabled = false;
+                        userInfoDisplay.innerHTML = `Você está logado como: <strong class="text-blue-600">${displayUsername}</strong> (ID: ${userId})`;
+
+                        // Após a autenticação, inicie a escuta das mensagens
+                        setupMessageListener();
+                    } else {
+                        // Trata o caso de logout ou falha de autenticação
+                        userId = null;
+                        isAuthReady = false;
+                        sendButton.disabled = true;
+                        messageInput.disabled = true;
+                        userInfoDisplay.textContent = 'Erro de autenticação. Tente recarregar.';
+                        loadingIndicator.textContent = 'Autenticação falhou.';
+                    }
+                });
+
+            } catch (error) {
+                console.error("Erro na inicialização ou autenticação do Firebase:", error);
+                userInfoDisplay.textContent = 'Erro ao conectar ao Firebase.';
+            }
+        }
+
+        // --- Função para Enviar Mensagem ---
+        async function sendMessage(e) {
+            e.preventDefault();
+            
+            if (!isAuthReady || !userId) {
+                console.error("Sistema não pronto. Autenticação pendente.");
+                return;
+            }
+
+            const text = messageInput.value.trim();
+            if (text === '') return;
+
+            // Caminho para a coleção: /artifacts/{appId}/public/data/global_chat_messages
+            const chatRef = collection(db, 'artifacts', appId, 'public', 'data', 'global_chat_messages');
+            
+            try {
+                await addDoc(chatRef, {
+                    text: text,
+                    timestamp: serverTimestamp(),
+                    userId: userId,
+                    username: displayUsername
+                });
+                
+                // Limpa o input após o envio
+                messageInput.value = '';
+                // Mantém o foco no input
+                messageInput.focus();
+
+            } catch (error) {
+                console.error("Erro ao enviar mensagem:", error);
+                alertBox.show('Erro ao enviar mensagem. Por favor, tente novamente.', 'error');
+            }
+        }
+
+
+        // --- Função para Escutar Mensagens em Tempo Real (onSnapshot) ---
+        function setupMessageListener() {
+            if (!db || !isAuthReady) return;
+
+            // Caminho para a coleção pública
+            const chatRef = collection(db, 'artifacts', appId, 'public', 'data', 'global_chat_messages');
+            const q = query(chatRef); 
+
+            // onSnapshot escuta as mudanças em tempo real
+            onSnapshot(q, (snapshot) => {
+                loadingIndicator.classList.add('hidden'); // Oculta o indicador de carregamento
+                const messages = [];
+                snapshot.forEach((doc) => {
+                    // Garante que o timestamp existe antes de adicionar a mensagem (o serverTimestamp pode ser nulo inicialmente)
+                    const data = doc.data();
+                    if (data.timestamp) {
+                        messages.push({
+                            id: doc.id,
+                            ...data
+                        });
+                    }
+                });
+
+                // 1. Classifica as mensagens localmente por timestamp (o Firestore orderBy exige índice, evitado aqui)
+                messages.sort((a, b) => a.timestamp.seconds - b.timestamp.seconds);
+                
+                // 2. Renderiza as mensagens
+                renderMessages(messages);
+            }, (error) => {
+                console.error("Erro ao escutar mensagens:", error);
+                loadingIndicator.textContent = 'Erro ao carregar mensagens.';
+            });
+        }
+
+
+        // --- Função para Renderizar as Mensagens no DOM ---
+        function renderMessages(messages) {
+            chatContainer.innerHTML = ''; // Limpa o contêiner
+            
+            messages.forEach(msg => {
+                const isMine = msg.userId === userId;
+                
+                const messageElement = document.createElement('div');
+                messageElement.classList.add('flex', isMine ? 'justify-end' : 'justify-start');
+
+                const time = msg.timestamp ? new Date(msg.timestamp.seconds * 1000).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '...';
+
+                messageElement.innerHTML = `
+                    <div class="message-bubble max-w-[80%] p-3 rounded-xl ${isMine ? 'my-message rounded-br-none' : 'other-message rounded-tl-none'}" 
+                         title="Enviada em ${time}">
+                        
+                        <p class="font-bold text-sm ${isMine ? 'text-blue-700' : 'text-gray-700'}">
+                            ${msg.username || 'Visitante'}
+                        </p>
+                        <p class="text-gray-800 break-words">${msg.text}</p>
+                        
+                        <span class="block text-right text-xs text-gray-400 mt-1">
+                            ${time}
+                        </span>
+                    </div>
+                `;
+                chatContainer.appendChild(messageElement);
+            });
+
+            // Rola para a mensagem mais recente
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+        }
+
+        
+        // --- Event Listeners e Chamada Inicial ---
+        messageForm.addEventListener('submit', sendMessage);
+
+        // Garante que o botão só fica ativo quando há texto
+        messageInput.addEventListener('input', () => {
+            sendButton.disabled = messageInput.value.trim().length === 0 || !isAuthReady;
+        });
+
+        // Inicia o processo de conexão
+        initializeFirebase();
+
+        // --- Simulação de Caixa de Alerta (Substitui alert()) ---
+        // Uma implementação simples de caixa de notificação, pois alert() é proibido.
+        const alertBox = {
+            show: (message, type = 'info') => {
+                let colorClass = 'bg-red-100 text-red-800';
+                if (type === 'info') colorClass = 'bg-blue-100 text-blue-800';
+                
+                const box = document.createElement('div');
+                box.className = `fixed bottom-4 right-4 p-4 rounded-lg shadow-xl z-50 transition-opacity duration-300 ${colorClass}`;
+                box.textContent = message;
+                document.body.appendChild(box);
+
+                setTimeout(() => {
+                    box.style.opacity = '0';
+                    setTimeout(() => box.remove(), 300);
+                }, 4000);
+            }
+        };
+
+    </script>
+</body>
+</html>
+
